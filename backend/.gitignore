@@ -1,0 +1,26 @@
+# Environment & secrets
+.env
+*.env
+firebase-service-account.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Uploads (foto wajah & lampiran)
+uploads/
+
+# Database
+*.db
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+*.swp
