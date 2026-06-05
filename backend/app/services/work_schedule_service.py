@@ -20,6 +20,15 @@ JAM_PULANG = {
     6: None,          # Minggu — libur
 }
 
+# Hari WFA (Work From Anywhere) — geolocation dilewati, wajah tetap wajib
+# 2 = Rabu
+HARI_WFA = {2}  # weekday: 0=Senin, 1=Selasa, 2=Rabu, 3=Kamis, 4=Jumat
+
+
+def is_hari_wfa(dt: datetime) -> bool:
+    """Cek apakah hari ini adalah hari WFA (geolocation tidak diwajibkan)."""
+    return dt.weekday() in HARI_WFA
+
 
 def is_hari_kerja(dt: datetime) -> bool:
     """Cek apakah hari tersebut adalah hari kerja."""

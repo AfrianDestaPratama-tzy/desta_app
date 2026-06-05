@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import '../../core/services/api_service.dart';
 import 'models/admin_models.dart';
 
@@ -51,6 +52,11 @@ class AdminService {
     await _api.dio.delete('/admin/users/$userId');
   }
 
+  Future<Map<String, dynamic>> deleteUserPermanent(String userId) async {
+    final res = await _api.dio.delete('/admin/users/$userId/permanent');
+    return res.data as Map<String, dynamic>;
+  }
+
   Future<void> resetPassword(String userId, String newPassword) async {
     await _api.patch('/admin/users/$userId/reset-password', {
       'new_password': newPassword,
@@ -96,15 +102,34 @@ class AdminService {
     int page = 1,
     int limit = 50,
   }) async {
+    debugPrint('[AdminService] getLeaveRequests: page=$page limit=$limit status=$status');
+    debugPrint('[AdminService] baseUrl: ${_api.dio.options.baseUrl}');
+    debugPrint('[AdminService] hasToken: ${_api.dio.options.headers.containsKey('Authorization')}');
+
     final res = await _api.get('/leave/', params: {
       'page': page,
       'limit': limit,
       if (status != null) 'status': status,
     });
+
+    debugPrint('[AdminService] response status: ${res.statusCode}');
+    debugPrint('[AdminService] response type: ${res.data.runtimeType}');
+
     final list = res.data as List<dynamic>;
-    return list
-        .map((e) => AdminLeaveRequest.fromJson(e as Map<String, dynamic>))
-        .toList();
+    debugPrint('[AdminService] list length: ${list.length}');
+
+    // Parse satu per satu agar satu item gagal tidak crash semua
+    final result = <AdminLeaveRequest>[];
+    for (int i = 0; i < list.length; i++) {
+      try {
+        result.add(AdminLeaveRequest.fromJson(list[i] as Map<String, dynamic>));
+      } catch (err) {
+        debugPrint('[AdminService] parse error item $i: $err');
+        debugPrint('[AdminService] item data: ${list[i]}');
+      }
+    }
+    debugPrint('[AdminService] parsed ${result.length} items');
+    return result;
   }
 
   Future<AdminLeaveRequest> reviewLeave({

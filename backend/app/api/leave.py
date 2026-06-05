@@ -55,6 +55,20 @@ async def buat_pengajuan(
     if (tanggal_selesai - tanggal_mulai).days > 30:
         raise HTTPException(status_code=422, detail="Durasi pengajuan maksimal 30 hari")
 
+    # Validasi batas waktu pengajuan:
+    # Cuti, Izin, Dinas Luar Kota → minimal H-1 (tidak boleh hari H)
+    # Sakit → boleh hari H (tidak bisa direncanakan)
+    today = date.today()
+    if jenis_enum.value != "sakit" and tanggal_mulai <= today:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Pengajuan {jenis_enum.value.replace('_', ' ')} harus diajukan "
+                f"minimal 1 hari sebelumnya (H-1). "
+                f"Tanggal mulai minimal: {(today + __import__('datetime').timedelta(days=1)).strftime('%d/%m/%Y')}."
+            ),
+        )
+
     lampiran_url = None
 
     if lampiran:
@@ -88,6 +102,39 @@ async def buat_pengajuan(
     db.add(leave)
     db.commit()
     db.refresh(leave)
+
+    # Kirim notifikasi ke semua admin
+    from app.models.user import User, UserRole as UR
+    admins = db.query(User).filter(
+        User.role == UR.admin,
+        User.is_active == "1",
+        User.fcm_token != None,
+    ).all()
+
+    jenis_labels = {
+        "cuti": "Cuti", "izin": "Izin",
+        "sakit": "Sakit", "dinas_luar_kota": "Dinas Luar Kota",
+    }
+    jenis_str = jenis_labels.get(jenis_enum.value, jenis_enum.value)
+
+    for admin in admins:
+        if admin.fcm_token:
+            try:
+                await send_notification(
+                    fcm_token=admin.fcm_token,
+                    title=f"📋 Pengajuan {jenis_str} Baru",
+                    body=f"{current_user.nama_lengkap} mengajukan {jenis_str} "
+                         f"({tanggal_mulai.strftime('%d/%m')}–{tanggal_selesai.strftime('%d/%m/%Y')}). "
+                         f"Segera tinjau.",
+                    data={
+                        "type": "new_leave",
+                        "leave_id": leave.id,
+                        "jenis": jenis_enum.value,
+                    },
+                )
+            except Exception:
+                pass  # Jangan gagalkan pengajuan jika notif error
+
     return leave
 
 
@@ -95,7 +142,7 @@ async def buat_pengajuan(
 def riwayat_pengajuan_saya(
     status: LeaveStatus = Query(None),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=200),
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -111,19 +158,44 @@ def list_semua_pengajuan(
     user_id: str = Query(None),
     status: LeaveStatus = Query(None),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=500),
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Admin melihat semua pengajuan."""
+    """Admin melihat semua pengajuan beserta nama user."""
     admin_only(current_user)
 
-    query = db.query(LeaveRequest)
+    from app.models.user import User
+    query = db.query(LeaveRequest, User).join(
+        User, LeaveRequest.user_id == User.id, isouter=True
+    )
     if user_id:
         query = query.filter(LeaveRequest.user_id == user_id)
     if status:
         query = query.filter(LeaveRequest.status == status)
-    return query.order_by(LeaveRequest.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
+
+    rows = query.order_by(LeaveRequest.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
+
+    result = []
+    for leave, user in rows:
+        item = LeaveRequestResponse(
+            id=leave.id,
+            user_id=leave.user_id,
+            nama_lengkap=user.nama_lengkap if user else None,
+            user_role=user.role.value if user else None,
+            jenis=leave.jenis,
+            tanggal_mulai=leave.tanggal_mulai,
+            tanggal_selesai=leave.tanggal_selesai,
+            alasan=leave.alasan,
+            lampiran_url=leave.lampiran_url,
+            status=leave.status,
+            catatan_admin=leave.catatan_admin,
+            approved_by=leave.approved_by,
+            approved_at=leave.approved_at,
+            created_at=leave.created_at,
+        )
+        result.append(item)
+    return result
 
 
 @router.patch("/{leave_id}/review", response_model=LeaveRequestResponse)
@@ -154,23 +226,25 @@ async def review_pengajuan(
     db.commit()
     db.refresh(leave)
 
-    # Kirim push notification ke user
+    # Ambil data user untuk notifikasi dan response
     from app.models.user import User
     from app.models.leave_request import LeaveType
     user = db.query(User).filter(User.id == leave.user_id).first()
+
+    # Kirim push notification ke user
     if user and user.fcm_token:
         jenis_labels = {
             "cuti": "Cuti", "izin": "Izin",
             "sakit": "Sakit", "dinas_luar_kota": "Dinas Luar Kota",
         }
-        jenis = jenis_labels.get(leave.jenis.value, leave.jenis.value)
+        jenis_str = jenis_labels.get(leave.jenis.value, leave.jenis.value)
 
         if data.status == LeaveStatus.disetujui:
-            title = f"✅ Pengajuan {jenis} Disetujui"
-            body = f"Pengajuan {jenis} Anda telah disetujui oleh admin."
+            title = f"✅ Pengajuan {jenis_str} Disetujui"
+            body = f"Pengajuan {jenis_str} Anda telah disetujui oleh admin."
         else:
-            title = f"❌ Pengajuan {jenis} Ditolak"
-            body = f"Pengajuan {jenis} Anda ditolak. Alasan: {data.catatan_admin or '-'}"
+            title = f"❌ Pengajuan {jenis_str} Ditolak"
+            body = f"Pengajuan {jenis_str} Anda ditolak. Alasan: {data.catatan_admin or '-'}"
 
         await send_notification(
             fcm_token=user.fcm_token,
@@ -179,7 +253,23 @@ async def review_pengajuan(
             data={"leave_id": leave.id, "status": data.status.value},
         )
 
-    return leave
+    # Kembalikan response dengan nama user
+    return LeaveRequestResponse(
+        id=leave.id,
+        user_id=leave.user_id,
+        nama_lengkap=user.nama_lengkap if user else None,
+        user_role=user.role.value if user else None,
+        jenis=leave.jenis,
+        tanggal_mulai=leave.tanggal_mulai,
+        tanggal_selesai=leave.tanggal_selesai,
+        alasan=leave.alasan,
+        lampiran_url=leave.lampiran_url,
+        status=leave.status,
+        catatan_admin=leave.catatan_admin,
+        approved_by=leave.approved_by,
+        approved_at=leave.approved_at,
+        created_at=leave.created_at,
+    )
 
 
 @router.get("/{leave_id}", response_model=LeaveRequestResponse)
@@ -189,6 +279,8 @@ def detail_pengajuan(
     db: Session = Depends(get_db),
 ):
     """User melihat detail pengajuan miliknya; admin bisa lihat semua."""
+    from app.models.user import User
+
     leave = db.query(LeaveRequest).filter(LeaveRequest.id == leave_id).first()
     if not leave:
         raise HTTPException(status_code=404, detail="Pengajuan tidak ditemukan")
@@ -196,4 +288,21 @@ def detail_pengajuan(
     if leave.user_id != current_user.id and current_user.role.value != "admin":
         raise HTTPException(status_code=403, detail="Akses ditolak")
 
-    return leave
+    user = db.query(User).filter(User.id == leave.user_id).first()
+
+    return LeaveRequestResponse(
+        id=leave.id,
+        user_id=leave.user_id,
+        nama_lengkap=user.nama_lengkap if user else None,
+        user_role=user.role.value if user else None,
+        jenis=leave.jenis,
+        tanggal_mulai=leave.tanggal_mulai,
+        tanggal_selesai=leave.tanggal_selesai,
+        alasan=leave.alasan,
+        lampiran_url=leave.lampiran_url,
+        status=leave.status,
+        catatan_admin=leave.catatan_admin,
+        approved_by=leave.approved_by,
+        approved_at=leave.approved_at,
+        created_at=leave.created_at,
+    )

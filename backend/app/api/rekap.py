@@ -61,8 +61,8 @@ def rekap_bulanan_admin(
     if user_id:
         return _hitung_rekap(user_id, bulan, tahun, db)
 
-    # Semua user aktif
-    users = db.query(User).filter(User.is_active == "1").all()
+    # Semua user aktif (exclude admin — admin tidak presensi)
+    users = db.query(User).filter(User.is_active == "1", User.role != "admin").all()
     return [
         {
             "user": {
@@ -93,7 +93,7 @@ def laporan_keterlambatan(
     _, last_day = monthrange(tahun, bulan)
     akhir = datetime(tahun, bulan, last_day, 23, 59, 59)
 
-    # Ambil semua attendance terlambat bulan ini
+    # Ambil semua attendance terlambat bulan ini (exclude admin)
     records = (
         db.query(Attendance, User)
         .join(User, Attendance.user_id == User.id)
@@ -102,6 +102,7 @@ def laporan_keterlambatan(
             Attendance.check_in >= awal,
             Attendance.check_in <= akhir,
             User.is_active == "1",
+            User.role != "admin",
         )
         .order_by(Attendance.check_in.desc())
         .all()
@@ -200,7 +201,7 @@ def _hitung_rekap(user_id: str, bulan: int, tahun: int, db: Session) -> dict:
 
     rata_menit = int(sum(durasi_list) / len(durasi_list)) if durasi_list else 0
 
-    # Detail per hari
+    # Detail per hari — termasuk hari cuti/izin yang disetujui
     detail = []
     for r in records:
         detail.append({
@@ -210,6 +211,28 @@ def _hitung_rekap(user_id: str, bulan: int, tahun: int, db: Session) -> dict:
             "status": r.status.value,
             "keterangan": r.keterangan,
         })
+
+    # Tambahkan hari cuti/izin/sakit yang disetujui ke detail
+    from datetime import timedelta
+    jenis_labels = {
+        "cuti": "Cuti", "izin": "Izin",
+        "sakit": "Sakit", "dinas_luar_kota": "Dinas Luar Kota",
+    }
+    tanggal_hadir = {d["tanggal"] for d in detail if d["tanggal"]}
+    for leave in cuti_izin:
+        delta = (leave.tanggal_selesai - leave.tanggal_mulai).days + 1
+        for i in range(delta):
+            tgl = leave.tanggal_mulai + timedelta(days=i)
+            tgl_str = tgl.strftime("%Y-%m-%d")
+            # Hanya tambahkan jika belum ada record presensi di hari itu
+            if tgl_str not in tanggal_hadir:
+                detail.append({
+                    "tanggal": tgl_str,
+                    "check_in": None,
+                    "check_out": None,
+                    "status": leave.jenis.value,
+                    "keterangan": f"{jenis_labels.get(leave.jenis.value, leave.jenis.value)} (disetujui)",
+                })
 
     return {
         "bulan": bulan,

@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../../core/services/api_service.dart';
+import '../../core/services/notification_service.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Exception khusus login dengan pesan yang bisa ditampilkan ke user
@@ -37,6 +38,10 @@ class AuthService {
       }
 
       await _api.init();
+
+      // Kirim FCM token ke backend setelah login berhasil
+      // Jalankan di background agar tidak delay login
+      NotificationService.sendTokenAfterLogin().catchError((_) {});
     } on DioException catch (e) {
       final statusCode = e.response?.statusCode;
       final detail = e.response?.data?['detail'];

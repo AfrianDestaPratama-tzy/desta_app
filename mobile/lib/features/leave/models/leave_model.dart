@@ -29,21 +29,31 @@ class LeaveRequest {
 
   factory LeaveRequest.fromJson(Map<String, dynamic> json) {
     return LeaveRequest(
-      id: json['id'] as String,
-      userId: json['user_id'] as String,
-      jenis: json['jenis'] as String,
-      tanggalMulai: DateTime.parse(json['tanggal_mulai'] as String),
-      tanggalSelesai: DateTime.parse(json['tanggal_selesai'] as String),
-      alasan: json['alasan'] as String,
-      lampiranUrl: json['lampiran_url'] as String?,
-      status: json['status'] as String,
-      catatanAdmin: json['catatan_admin'] as String?,
-      approvedBy: json['approved_by'] as String?,
+      id: json['id']?.toString() ?? '',
+      userId: json['user_id']?.toString() ?? '',
+      jenis: json['jenis']?.toString() ?? '',
+      tanggalMulai: _parseDate(json['tanggal_mulai']),
+      tanggalSelesai: _parseDate(json['tanggal_selesai']),
+      alasan: json['alasan']?.toString() ?? '',
+      lampiranUrl: json['lampiran_url']?.toString(),
+      status: json['status']?.toString() ?? 'pending',
+      catatanAdmin: json['catatan_admin']?.toString(),
+      approvedBy: json['approved_by']?.toString(),
       approvedAt: json['approved_at'] != null
-          ? DateTime.parse(json['approved_at'] as String).toLocal()
+          ? _parseDatetime(json['approved_at'])
           : null,
-      createdAt: DateTime.parse(json['created_at'] as String).toLocal(),
+      createdAt: _parseDatetime(json['created_at']),
     );
+  }
+
+  static DateTime _parseDate(dynamic val) {
+    if (val == null) return DateTime.now();
+    try { return DateTime.parse(val.toString()); } catch (_) { return DateTime.now(); }
+  }
+
+  static DateTime _parseDatetime(dynamic val) {
+    if (val == null) return DateTime.now();
+    try { return DateTime.parse(val.toString()).toLocal(); } catch (_) { return DateTime.now(); }
   }
 
   int get jumlahHari =>

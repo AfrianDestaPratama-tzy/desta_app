@@ -6,6 +6,7 @@ import os
 
 from app.api import auth, admin, face, attedance
 from app.api import shift, leave, office, export, rekap
+from app.api import password_reset
 
 app = FastAPI(
     title="Sistem Absensi API",
@@ -31,6 +32,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix="/auth", tags=["Auth"])
+app.include_router(password_reset.router, prefix="/auth", tags=["Auth"])
 app.include_router(admin.router, prefix="/admin", tags=["Admin"])
 app.include_router(face.router, prefix="/face", tags=["Face"])
 app.include_router(attedance.router, prefix="/attendance", tags=["Attendance"])

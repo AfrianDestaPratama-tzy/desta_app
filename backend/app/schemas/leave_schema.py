@@ -35,6 +35,8 @@ class LeaveRequestReview(BaseModel):
 class LeaveRequestResponse(BaseModel):
     id: str
     user_id: str
+    nama_lengkap: Optional[str] = None   # diisi dari join
+    user_role: Optional[str] = None       # diisi dari join
     jenis: LeaveType
     tanggal_mulai: date
     tanggal_selesai: date

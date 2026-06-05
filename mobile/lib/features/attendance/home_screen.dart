@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:intl/intl.dart';
@@ -34,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _actionLoading = false;
   bool _fcmInitialized = false;
   Map<String, dynamic>? _todayShift;
+  bool _wfaHariIni = false;
+  Map<String, dynamic>? _izinHariIni;
 
   static const _roleLabels = {
     'admin': 'Administrator', 'pegawai': 'Pegawai', 'magang': 'Magang',
@@ -73,6 +75,15 @@ class _HomeScreenState extends State<HomeScreen> {
         _todayAttendance = results[0] as AttendanceRecord?;
         _recentHistory = results[1] as List<AttendanceRecord>;
       });
+      // Cek status WFA dari server
+      try {
+        final status = await _service.getStatusHariIni();
+        if (!mounted) return;
+        setState(() {
+          _wfaHariIni = status['wfa_hari_ini'] as bool? ?? false;
+          _izinHariIni = status['izin_hari_ini'] as Map<String, dynamic>?;
+        });
+      } catch (_) {}
       if (_role == 'satpam') {
         try {
           final shifts = await _service.getMyShift();
@@ -84,10 +95,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _parseError(Object e) {
+    // Coba ambil detail dari DioException response body
+    try {
+      final dioErr = e as dynamic;
+      final data = dioErr.response?.data;
+      if (data is Map && data['detail'] != null) {
+        return data['detail'].toString();
+      }
+    } catch (_) {}
     final msg = e.toString();
-    final match = RegExp(r'"detail":"([^"]+)"').firstMatch(msg);
+    final match = RegExp(r'"detail"\s*:\s*"([^"]+)"').firstMatch(msg);
     if (match != null) return match.group(1)!;
-    if (msg.contains('GPS') || msg.contains('lokasi') || msg.contains('Foto')) return msg.replaceFirst('Exception: ', '');
+    if (msg.startsWith('Exception: ')) return msg.replaceFirst('Exception: ', '');
+    if (msg.contains('GPS') || msg.contains('lokasi') || msg.contains('Foto')) {
+      return msg.replaceFirst('Exception: ', '');
+    }
     return 'Terjadi kesalahan. Coba lagi.';
   }
 
@@ -95,6 +117,32 @@ class _HomeScreenState extends State<HomeScreen> {
     String? alasanTerlambat;
     try {
       final status = await _service.getStatusHariIni();
+
+      // Validasi waktu shift satpam SEBELUM buka kamera
+      if (_role == 'satpam') {
+        final shiftInfo = status['shift_hari_ini'] as Map<String, dynamic>?;
+        if (shiftInfo != null) {
+          final bisaCheckin = shiftInfo['bisa_checkin'] as bool? ?? true;
+          if (!bisaCheckin) {
+            final batas = shiftInfo['batas_checkin'] as String? ?? '';
+            final menitTunggu = shiftInfo['menit_menunggu'] as int? ?? 0;
+            final shiftNama = shiftInfo['nama'] as String? ?? 'Shift';
+            final jamMulai = shiftInfo['jam_mulai'] as String? ?? '';
+            if (!mounted) return;
+            AppAlert.show(
+              context,
+              message: 'Belum waktunya check-in.\n'
+                  '$shiftNama dimulai pukul $jamMulai.\n'
+                  'Check-in dibuka pukul $batas'
+                  '${menitTunggu > 0 ? ' (${menitTunggu} menit lagi)' : ''}.'.replaceAll("'", "'"),
+              type: AlertType.warning,
+              duration: const Duration(seconds: 5),
+            );
+            return;
+          }
+        }
+      }
+
       final terlambat = status['terlambat_sekarang'] as bool? ?? false;
       final menit = status['menit_terlambat'] as int? ?? 0;
       final jamMasuk = status['jam_masuk_standar'] as String? ?? '07:30';
@@ -109,12 +157,33 @@ class _HomeScreenState extends State<HomeScreen> {
       final result = await _service.checkIn(context: context, alasanTerlambat: alasanTerlambat);
       if (!mounted) return;
       final terlambat = result['terlambat'] as bool? ?? false;
-      AppAlert.show(context, message: result['message']?.toString() ?? 'Check-in berhasil!',
-          type: terlambat ? AlertType.warning : AlertType.success, duration: const Duration(seconds: 4));
+      AppAlert.show(context,
+          message: result['message']?.toString() ?? 'Check-in berhasil!',
+          type: terlambat ? AlertType.warning : AlertType.success,
+          duration: const Duration(seconds: 4));
       await _loadDashboard();
     } catch (e) {
       if (!mounted) return;
-      AppAlert.show(context, message: _parseError(e), type: AlertType.error, duration: const Duration(seconds: 4));
+      AppAlert.show(context, message: _parseError(e), type: AlertType.error, duration: const Duration(seconds: 5));
+    } finally {
+      if (mounted) setState(() => _actionLoading = false);
+    }
+  }
+
+  Future<void> _doCheckinIzin() async {
+    setState(() => _actionLoading = true);
+    try {
+      final result = await _service.checkinIzin();
+      if (!mounted) return;
+      AppAlert.show(context,
+          message: result['message']?.toString() ?? 'Presensi berhasil!',
+          type: AlertType.success,
+          duration: const Duration(seconds: 4));
+      await _loadDashboard();
+    } catch (e) {
+      if (!mounted) return;
+      AppAlert.show(context, message: _parseError(e), type: AlertType.error,
+          duration: const Duration(seconds: 4));
     } finally {
       if (mounted) setState(() => _actionLoading = false);
     }
@@ -248,7 +317,25 @@ class _HomeScreenState extends State<HomeScreen> {
         Container(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: const BoxDecoration(color: AppColors.background, borderRadius: BorderRadius.only(topLeft: Radius.circular(16), topRight: Radius.circular(16))),
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            const Text('Kehadiran Hari Ini', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary)),
+            Row(children: [
+              const Text('Kehadiran Hari Ini', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary)),
+              if (_wfaHariIni) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0EA5E9).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFF0EA5E9).withValues(alpha: 0.3)),
+                  ),
+                  child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.home_work_rounded, size: 11, color: Color(0xFF0EA5E9)),
+                    SizedBox(width: 4),
+                    Text('WFA', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF0EA5E9))),
+                  ]),
+                ),
+              ],
+            ]),
             if (a != null) StatusBadge.attendance(a.status),
           ])),
         Padding(padding: const EdgeInsets.all(16), child: _loadingDashboard
@@ -300,28 +387,69 @@ class _HomeScreenState extends State<HomeScreen> {
         ]));
     }
 
-    // Satpam: blokir check-in jika belum ada shift hari ini
-    if (_role == 'satpam' && !sudahCheckIn && _todayShift == null) {
-      return GestureDetector(
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const ShiftPickerScreen()),
-        ).then((_) => _loadDashboard()),
-        child: Container(
+    // Satpam: cek apakah sudah waktunya check-in (30 menit sebelum shift)
+    if (_role == 'satpam' && !sudahCheckIn) {
+      if (_todayShift == null) {
+        // Belum ada shift — arahkan ke ShiftPickerScreen
+        return GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ShiftPickerScreen()),
+          ).then((_) => _loadDashboard()),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.warning.withValues(alpha: 0.3))),
+            child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.schedule_rounded, color: AppColors.warning, size: 20),
+              SizedBox(width: 8),
+              Text('Daftar shift dulu untuk presensi',
+                  style: TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600, fontSize: 14)),
+            ]),
+          ),
+        );
+      }
+
+      // Ada shift — cek apakah sudah dalam window check-in (30 menit sebelum)
+      final bisaCheckin = _todayShift!['bisa_checkin'] as bool? ?? true;
+      final batasCheckin = _todayShift!['batas_checkin'] as String? ?? '';
+      final menitMenunggu = _todayShift!['menit_menunggu'] as int? ?? 0;
+
+      if (!bisaCheckin) {
+        return Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 14),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
           decoration: BoxDecoration(
-              color: AppColors.warning.withValues(alpha: 0.08),
+              color: AppColors.border.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.warning.withValues(alpha: 0.3))),
-          child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(Icons.schedule_rounded, color: AppColors.warning, size: 20),
-            SizedBox(width: 8),
-            Text('Daftar shift dulu untuk presensi',
-                style: TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600, fontSize: 14)),
+              border: Border.all(color: AppColors.border)),
+          child: Column(children: [
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              const Icon(Icons.lock_clock_rounded, color: AppColors.textSecondary, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                batasCheckin.isNotEmpty
+                    ? 'Check-in dibuka pukul $batasCheckin'
+                    : 'Belum waktunya check-in',
+                style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14),
+              ),
+            ]),
+            if (menitMenunggu > 0) ...[  
+              const SizedBox(height: 4),
+              Text(
+                'Tunggu $menitMenunggu menit lagi',
+                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+            ],
           ]),
-        ),
-      );
+        );
+      }
     }
 
     return SizedBox(

@@ -183,7 +183,8 @@ class _FaceCameraScreenState extends State<FaceCameraScreen>
     switch (widget.requiredPose) {
       case FacePose.depan:
         if (angleY.abs() > 15) {
-          final dir = angleY > 0 ? 'kanan' : 'kiri';
+          // Kamera depan mirror: angleY positif = user mengarah ke kiri, negatif = ke kanan
+          final dir = angleY > 0 ? 'kiri' : 'kanan';
           _setPoseState(false, 'Hadapkan wajah lurus ke depan', '⚠ Wajah mengarah ke $dir (${angleY.toStringAsFixed(0)}°)');
         } else {
           _setPoseState(true, '✓ Pose depan terdeteksi', '');
@@ -191,20 +192,22 @@ class _FaceCameraScreenState extends State<FaceCameraScreen>
         break;
 
       case FacePose.kanan:
-        if (angleY < 20) {
-          _setPoseState(false, 'Putar wajah lebih ke kanan', '⚠ Sudut saat ini: ${angleY.toStringAsFixed(0)}° (butuh ≥20°)');
-        } else if (angleY > 50) {
-          _setPoseState(false, 'Terlalu jauh ke kanan, kurangi sedikit', '⚠ Sudut: ${angleY.toStringAsFixed(0)}° (maks 50°)');
+        // Kamera depan mirror: user putar ke kanan → angleY negatif
+        if (angleY > -20) {
+          _setPoseState(false, 'Putar wajah lebih ke kanan', '⚠ Sudut saat ini: ${angleY.toStringAsFixed(0)}° (butuh ≤-20°)');
+        } else if (angleY < -50) {
+          _setPoseState(false, 'Terlalu jauh ke kanan, kurangi sedikit', '⚠ Sudut: ${angleY.toStringAsFixed(0)}° (maks -50°)');
         } else {
           _setPoseState(true, '✓ Pose kanan terdeteksi', '');
         }
         break;
 
       case FacePose.kiri:
-        if (angleY > -20) {
-          _setPoseState(false, 'Putar wajah lebih ke kiri', '⚠ Sudut saat ini: ${angleY.toStringAsFixed(0)}° (butuh ≤-20°)');
-        } else if (angleY < -50) {
-          _setPoseState(false, 'Terlalu jauh ke kiri, kurangi sedikit', '⚠ Sudut: ${angleY.toStringAsFixed(0)}° (maks -50°)');
+        // Kamera depan mirror: user putar ke kiri → angleY positif
+        if (angleY < 20) {
+          _setPoseState(false, 'Putar wajah lebih ke kiri', '⚠ Sudut saat ini: ${angleY.toStringAsFixed(0)}° (butuh ≥20°)');
+        } else if (angleY > 50) {
+          _setPoseState(false, 'Terlalu jauh ke kiri, kurangi sedikit', '⚠ Sudut: ${angleY.toStringAsFixed(0)}° (maks 50°)');
         } else {
           _setPoseState(true, '✓ Pose kiri terdeteksi', '');
         }

@@ -54,10 +54,13 @@ class AdminLeaveRequest {
   final String? catatanAdmin;
   final DateTime createdAt;
 
-  // Dari join dengan user (diisi manual)
+  // Dari join dengan user
+  final String? namaLengkap;
+  final String? userRole;
+
+  // Legacy fields (tidak dipakai lagi)
   String? userName;
   String? userNik;
-  String? userRole;
 
   AdminLeaveRequest({
     required this.id,
@@ -69,25 +72,49 @@ class AdminLeaveRequest {
     required this.status,
     this.catatanAdmin,
     required this.createdAt,
+    this.namaLengkap,
+    this.userRole,
     this.userName,
     this.userNik,
-    this.userRole,
   });
 
   factory AdminLeaveRequest.fromJson(Map<String, dynamic> j) =>
       AdminLeaveRequest(
-        id: j['id'] as String,
-        userId: j['user_id'] as String,
-        jenis: j['jenis'] as String,
-        tanggalMulai: DateTime.parse(j['tanggal_mulai'] as String),
-        tanggalSelesai: DateTime.parse(j['tanggal_selesai'] as String),
-        alasan: j['alasan'] as String,
-        status: j['status'] as String,
-        catatanAdmin: j['catatan_admin'] as String?,
-        createdAt: DateTime.parse(j['created_at'] as String).toLocal(),
+        id: j['id']?.toString() ?? '',
+        userId: j['user_id']?.toString() ?? '',
+        jenis: j['jenis']?.toString() ?? '',
+        tanggalMulai: _parseDate(j['tanggal_mulai']),
+        tanggalSelesai: _parseDate(j['tanggal_selesai']),
+        alasan: j['alasan']?.toString() ?? '',
+        status: j['status']?.toString() ?? 'pending',
+        catatanAdmin: j['catatan_admin']?.toString(),
+        createdAt: _parseDatetime(j['created_at']),
+        namaLengkap: j['nama_lengkap']?.toString(),
+        userRole: j['user_role']?.toString(),
       );
 
+  static DateTime _parseDate(dynamic val) {
+    if (val == null) return DateTime.now();
+    try {
+      return DateTime.parse(val.toString());
+    } catch (_) {
+      return DateTime.now();
+    }
+  }
+
+  static DateTime _parseDatetime(dynamic val) {
+    if (val == null) return DateTime.now();
+    try {
+      return DateTime.parse(val.toString()).toLocal();
+    } catch (_) {
+      return DateTime.now();
+    }
+  }
+
   int get jumlahHari => tanggalSelesai.difference(tanggalMulai).inDays + 1;
+
+  // Nama yang ditampilkan — pakai nama_lengkap jika ada, fallback ke userId pendek
+  String get displayName => namaLengkap ?? 'User ${userId.substring(0, 8)}...';
 
   static const jenisLabels = {
     'cuti': 'Cuti',
@@ -100,7 +127,12 @@ class AdminLeaveRequest {
     'disetujui': 'Disetujui',
     'ditolak': 'Ditolak',
   };
+  static const roleLabels = {
+    'admin': 'Admin', 'pegawai': 'Pegawai', 'magang': 'Magang',
+    'satpam': 'Satpam', 'supir': 'Supir', 'office_boy': 'Office Boy',
+  };
 
   String get jenisLabel => jenisLabels[jenis] ?? jenis;
   String get statusLabel => statusLabels[status] ?? status;
+  String get roleLabel => roleLabels[userRole ?? ''] ?? (userRole ?? '');
 }

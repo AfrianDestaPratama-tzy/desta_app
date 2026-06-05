@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:dio/dio.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_alert.dart';
 import '../../core/utils/validators.dart';
 import '../../core/services/notification_service.dart';
-import '../../core/config/api_config.dart';
 import '../../core/services/api_service.dart';
 import 'auth_service.dart';
 import '../attendance/home_screen.dart';
@@ -66,122 +64,104 @@ class _LoginScreenState extends State<LoginScreen>
     super.dispose();
   }
 
-  Future<void> _showServerDialog() async {
-    final currentUrl = await ApiConfig.getBaseUrl();
-    final ctrl = TextEditingController(text: currentUrl);
+  Future<void> _showForgotPasswordDialog() async {
+    final emailCtrl = TextEditingController(
+      text: _emailController.text.trim(),
+    );
+    bool sending = false;
 
-    if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(children: [
-          Icon(Icons.dns_rounded, color: AppColors.primary, size: 20),
-          SizedBox(width: 8),
-          Text('Pengaturan Server', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
-        ]),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('URL Backend', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: AppColors.textPrimary)),
-            const SizedBox(height: 8),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(children: [
+            Icon(Icons.lock_reset_rounded, color: AppColors.primary, size: 22),
+            SizedBox(width: 8),
+            Text('Lupa Password',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+          ]),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text(
+              'Masukkan email akun Anda. Kami akan mengirimkan link untuk membuat password baru.',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.5),
+            ),
+            const SizedBox(height: 14),
             TextField(
-              controller: ctrl,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
+              controller: emailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              autofocus: true,
               decoration: InputDecoration(
-                hintText: 'http://192.168.x.x:8000',
-                prefixIcon: const Icon(Icons.link_rounded, size: 18),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                isDense: true,
+                labelText: 'Email',
+                hintText: 'contoh@email.com',
+                prefixIcon: const Icon(Icons.email_outlined),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
-            const SizedBox(height: 10),
-            // Preset cepat
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              _presetChip(ctrl, 'Localhost', 'http://localhost:8000'),
-              _presetChip(ctrl, 'Emulator', 'http://10.0.2.2:8000'),
-            ]),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.primary.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(8),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal',
+                  style: TextStyle(color: AppColors.textSecondary)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
               ),
-              child: const Text(
-                'Untuk HP fisik: buka CMD → ipconfig → cari IPv4 di WiFi\nContoh: http://192.168.1.36:8000',
-                style: TextStyle(fontSize: 11, color: AppColors.textSecondary, height: 1.5),
-              ),
+              onPressed: sending
+                  ? null
+                  : () async {
+                      final email = emailCtrl.text.trim();
+                      if (email.isEmpty) return;
+                      setS(() => sending = true);
+                      try {
+                        final api = ApiService();
+                        await api.dio.post(
+                          '/auth/forgot-password',
+                          data: {'email': email},
+                        );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        AppAlert.show(
+                          context,
+                          message:
+                              'Link reset password telah dikirim ke $email. Periksa inbox Anda.',
+                          type: AlertType.success,
+                          duration: const Duration(seconds: 6),
+                        );
+                      } catch (_) {
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        // Tetap tampilkan pesan sukses (security: jangan bocorkan info akun)
+                        AppAlert.show(
+                          context,
+                          message:
+                              'Jika email terdaftar, link reset password telah dikirim.',
+                          type: AlertType.info,
+                          duration: const Duration(seconds: 5),
+                        );
+                      }
+                    },
+              child: sending
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2))
+                  : const Text('Kirim Link'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal', style: TextStyle(color: AppColors.textSecondary)),
-          ),
-          // Test koneksi
-          TextButton(
-            onPressed: () async {
-              final url = ctrl.text.trim();
-              if (url.isEmpty) return;
-              // Test sementara tanpa simpan
-              final testDio = Dio(BaseOptions(baseUrl: url, connectTimeout: const Duration(seconds: 5)));
-              try {
-                await testDio.get('/');
-                if (!ctx.mounted) return;
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('✓ Koneksi berhasil!'), backgroundColor: Colors.green, duration: Duration(seconds: 2)));
-              } catch (_) {
-                if (!ctx.mounted) return;
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('✗ Gagal terhubung'), backgroundColor: Colors.red, duration: Duration(seconds: 2)));
-              }
-            },
-            child: const Text('Test', style: TextStyle(color: AppColors.primary)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              minimumSize: const Size(80, 40),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            onPressed: () async {
-              final url = ctrl.text.trim();
-              if (url.isEmpty) return;
-              // Simpan dan langsung update Dio instance
-              await ApiConfig.setBaseUrl(url);
-              await ApiService().updateBaseUrl(url);
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              if (!mounted) return;
-              AppAlert.show(context,
-                  message: 'Server: $url', type: AlertType.success);
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
       ),
     );
   }
 
-  Widget _presetChip(TextEditingController ctrl, String label, String url) {
-    return GestureDetector(
-      onTap: () => ctrl.text = url,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: AppColors.primary.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
-        ),
-        child: Text(label, style: const TextStyle(fontSize: 11, color: AppColors.primary, fontWeight: FontWeight.w600)),
-      ),
-    );
-  }
+
 
   Future<void> _login() async {
     FocusScope.of(context).unfocus();
@@ -450,54 +430,38 @@ class _LoginScreenState extends State<LoginScreen>
                         ),
                       ),
 
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
 
-                      // Footer — pengaturan server + info
+                      // Tombol Lupa Password
                       Center(
-                        child: Column(
-                          children: [
-                            GestureDetector(
-                              onTap: _showServerDialog,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.2),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.dns_rounded,
-                                        size: 13,
-                                        color: Colors.white.withValues(alpha: 0.7)),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Pengaturan Server',
-                                      style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.7),
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                        child: TextButton(
+                          onPressed: _showForgotPasswordDialog,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            backgroundColor: Colors.white.withValues(alpha: 0.14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.3),
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Hubungi admin jika lupa password',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.45),
-                                fontSize: 11,
-                              ),
+                          ),
+                          child: const Text(
+                            'Lupa Password?',
+                            style: TextStyle(
+                              color: Color(0xFF90CAF9),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              decoration: TextDecoration.underline,
+                              decorationColor: Color(0xFF90CAF9),
                             ),
-                          ],
+                          ),
                         ),
                       ),
+
                       const SizedBox(height: 24),
                     ],
                   ),

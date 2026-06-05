@@ -15,6 +15,7 @@ from app.models.office import Office
 from app.models.shift import Shift
 from app.models.user_shift import UserShift
 from app.models.user import UserRole
+from app.models.leave_request import LeaveRequest, LeaveStatus
 
 from app.services.jwt_service import get_current_user
 from app.services.face_service import extract_face_encoding
@@ -23,7 +24,8 @@ from app.services.location_service import is_within_radius
 from app.schemas.attendance_schema import AttendanceResponse
 from app.core.timezone import now_wib
 from app.services.work_schedule_service import (
-    is_terlambat, hitung_keterlambatan_menit, is_hari_kerja, format_jam_masuk
+    is_terlambat, hitung_keterlambatan_menit, is_hari_kerja,
+    format_jam_masuk, is_hari_wfa
 )
 
 router = APIRouter()
@@ -47,9 +49,11 @@ def _validate_face_and_location(
     user_id: str,
     action: str,
     db: Session,
+    skip_location: bool = False,
 ):
     """
     Validasi wajah + lokasi, simpan log, kembalikan (office, distance, geo_distance).
+    Jika skip_location=True (hari WFA), validasi lokasi dilewati.
     Raise HTTPException jika gagal.
     """
     encodings = db.query(FaceEncoding).filter(FaceEncoding.user_id == user_id).all()
@@ -91,6 +95,20 @@ def _validate_face_and_location(
     if not office:
         raise HTTPException(status_code=500, detail="Data kantor belum dikonfigurasi")
 
+    # Hari WFA: skip validasi lokasi
+    if skip_location:
+        log = AttendanceLog(
+            user_id=user_id,
+            action=action,
+            face_match=True,
+            distance=distance,
+            latitude=lat,
+            longitude=lon,
+        )
+        db.add(log)
+        db.commit()
+        return office, distance, 0.0  # geo_distance = 0 karena WFA
+
     valid_location, geo_distance = is_within_radius(
         lat, lon, office.latitude, office.longitude, office.radius
     )
@@ -114,6 +132,15 @@ def _validate_face_and_location(
     return office, distance, geo_distance
 
 
+def _approved_leave_today(db: Session, user_id: str, today: date):
+    return db.query(LeaveRequest).filter(
+        LeaveRequest.user_id == user_id,
+        LeaveRequest.status == LeaveStatus.disetujui,
+        LeaveRequest.tanggal_mulai <= today,
+        LeaveRequest.tanggal_selesai >= today,
+    ).first()
+
+
 @router.post("/checkin")
 async def checkin(
     file: UploadFile = File(...),
@@ -124,6 +151,15 @@ async def checkin(
     db: Session = Depends(get_db),
 ):
     today = date.today()
+    leave_today = _approved_leave_today(db, current_user.id, today)
+    if leave_today:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Anda sedang {leave_today.jenis.value} yang sudah disetujui "
+                f"untuk tanggal {today.isoformat()}, tidak perlu check-in."
+            ),
+        )
 
     # Cek sudah check-in hari ini
     existing = db.query(Attendance).filter(
@@ -134,8 +170,15 @@ async def checkin(
         raise HTTPException(status_code=409, detail="Sudah melakukan check-in hari ini")
 
     file_bytes = await file.read()
+    now_pre = now_wib()
+    wfa_hari_ini = (
+        is_hari_wfa(now_pre)
+        and current_user.role != UserRole.satpam
+    )
+
     office, distance, geo_distance = _validate_face_and_location(
-        file_bytes, lat, lon, current_user.id, "checkin", db
+        file_bytes, lat, lon, current_user.id, "checkin", db,
+        skip_location=wfa_hari_ini,
     )
 
     # Tentukan shift untuk satpam
@@ -160,6 +203,65 @@ async def checkin(
                 "jam_mulai": str(shift_obj.jam_mulai)[:5],
                 "jam_selesai": str(shift_obj.jam_selesai)[:5],
             }
+
+            # ── Validasi waktu check-in terhadap jam mulai shift ──────────
+            # Satpam hanya boleh check-in dalam window:
+            #   30 menit sebelum shift s/d shift selesai
+            # Contoh shift siang 15:00–23:00:
+            #   boleh check-in mulai 14:30, tidak boleh sebelum itu
+            from datetime import timedelta
+            now_check = now_wib()
+            jam_mulai_shift = shift_obj.jam_mulai   # time object
+            jam_selesai_shift = shift_obj.jam_selesai
+
+            # Buat datetime batas awal (30 menit sebelum shift)
+            shift_mulai_dt = datetime(
+                today.year, today.month, today.day,
+                jam_mulai_shift.hour, jam_mulai_shift.minute,
+                tzinfo=now_check.tzinfo,
+            )
+            batas_awal_checkin = shift_mulai_dt - timedelta(minutes=30)
+
+            # Buat datetime batas akhir (jam selesai shift)
+            # Untuk shift malam yang melewati tengah malam, jam selesai < jam mulai
+            if jam_selesai_shift < jam_mulai_shift:
+                # Shift malam: selesai keesokan harinya
+                from datetime import date as date_type
+                tomorrow = today + timedelta(days=1)
+                shift_selesai_dt = datetime(
+                    tomorrow.year, tomorrow.month, tomorrow.day,
+                    jam_selesai_shift.hour, jam_selesai_shift.minute,
+                    tzinfo=now_check.tzinfo,
+                )
+            else:
+                shift_selesai_dt = datetime(
+                    today.year, today.month, today.day,
+                    jam_selesai_shift.hour, jam_selesai_shift.minute,
+                    tzinfo=now_check.tzinfo,
+                )
+
+            if now_check < batas_awal_checkin:
+                menit_menunggu = int((batas_awal_checkin - now_check).total_seconds() / 60)
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Belum waktunya check-in. Shift {shift_obj.nama} dimulai pukul "
+                        f"{jam_mulai_shift.hour:02d}:{jam_mulai_shift.minute:02d}. "
+                        f"Check-in dibuka 30 menit sebelum shift "
+                        f"(pukul {batas_awal_checkin.hour:02d}:{batas_awal_checkin.minute:02d}). "
+                        f"Tunggu {menit_menunggu} menit lagi."
+                    ),
+                )
+
+            if now_check > shift_selesai_dt:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Shift {shift_obj.nama} sudah berakhir pukul "
+                        f"{jam_selesai_shift.hour:02d}:{jam_selesai_shift.minute:02d}. "
+                        f"Tidak bisa check-in setelah shift selesai."
+                    ),
+                )
 
     now = now_wib()
 
@@ -235,7 +337,9 @@ async def checkin(
     db.commit()
 
     pesan = "Check-in berhasil"
-    if terlambat:
+    if wfa_hari_ini:
+        pesan = "Check-in WFA berhasil ✓ (Work From Anywhere)"
+    elif terlambat:
         pesan = f"Check-in berhasil — Terlambat {menit_terlambat} menit"
 
     return {
@@ -247,6 +351,7 @@ async def checkin(
         "face_distance": round(distance, 4),
         "geo_distance_meter": round(geo_distance, 1),
         "shift": shift_info,
+        "wfa": wfa_hari_ini,
     }
 
 
@@ -259,6 +364,15 @@ async def checkout(
     db: Session = Depends(get_db),
 ):
     today = date.today()
+    leave_today = _approved_leave_today(db, current_user.id, today)
+    if leave_today:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Anda sedang {leave_today.jenis.value} yang sudah disetujui "
+                f"untuk tanggal {today.isoformat()}, tidak perlu check-out."
+            ),
+        )
 
     # Cari attendance hari ini yang belum checkout
     # Untuk shift malam, cek juga kemarin (shift bisa mulai kemarin)
@@ -278,8 +392,15 @@ async def checkout(
         )
 
     file_bytes = await file.read()
+    now_co = now_wib()
+    wfa_checkout = (
+        is_hari_wfa(now_co)
+        and current_user.role != UserRole.satpam
+    )
+
     office, distance, geo_distance = _validate_face_and_location(
-        file_bytes, lat, lon, current_user.id, "checkout", db
+        file_bytes, lat, lon, current_user.id, "checkout", db,
+        skip_location=wfa_checkout,
     )
 
     now = now_wib()
@@ -299,10 +420,11 @@ async def checkout(
     db.commit()
 
     return {
-        "message": "Check-out berhasil",
+        "message": "Check-out WFA berhasil ✓" if wfa_checkout else "Check-out berhasil",
         "waktu": now.strftime("%Y-%m-%dT%H:%M:%S+07:00"),
         "face_distance": round(distance, 4),
         "geo_distance_meter": round(geo_distance, 1),
+        "wfa": wfa_checkout,
     }
 
 
@@ -315,6 +437,7 @@ def status_hari_ini(
     from app.services.work_schedule_service import get_jam_pulang, format_jam_masuk
     today = date.today()
     now = now_wib()
+    leave_today = _approved_leave_today(db, current_user.id, today)
 
     existing = db.query(Attendance).filter(
         Attendance.user_id == current_user.id,
@@ -362,16 +485,43 @@ def status_hari_ini(
                     terlambat_sekarang = True
                     jam_masuk_label = f"{jam_mulai_shift.hour:02d}:{jam_mulai_shift.minute:02d}"
 
+                # Tambahkan info batas waktu check-in (30 menit sebelum shift)
+                from datetime import timedelta as td
+                shift_mulai_dt = datetime(
+                    today.year, today.month, today.day,
+                    jam_mulai_shift.hour, jam_mulai_shift.minute,
+                    tzinfo=now.tzinfo,
+                )
+                batas_awal = shift_mulai_dt - td(minutes=30)
+                menit_menunggu = max(0, int((batas_awal - now).total_seconds() / 60))
+                shift_hari_ini["batas_checkin"] = f"{batas_awal.hour:02d}:{batas_awal.minute:02d}"
+                shift_hari_ini["bisa_checkin"] = now >= batas_awal
+                shift_hari_ini["menit_menunggu"] = menit_menunggu
     return {
         "sudah_checkin": existing is not None,
         "sudah_checkout": existing is not None and existing.check_out is not None,
         "status": existing.status.value if existing else None,
+        "bebas_presensi": leave_today is not None,
+        "leave_hari_ini": (
+            {
+                "id": leave_today.id,
+                "jenis": leave_today.jenis.value,
+                "tanggal_mulai": leave_today.tanggal_mulai.isoformat(),
+                "tanggal_selesai": leave_today.tanggal_selesai.isoformat(),
+            }
+            if leave_today
+            else None
+        ),
         "terlambat_sekarang": terlambat_sekarang,
         "menit_terlambat": menit,
         "jam_masuk_standar": jam_masuk_label,
         "jam_pulang_standar": f"{jam_pulang.hour:02d}:{jam_pulang.minute:02d}" if jam_pulang else None,
         "hari_kerja": is_hari_kerja(now),
         "shift_hari_ini": shift_hari_ini,
+        "wfa_hari_ini": (
+            is_hari_wfa(now)
+            and current_user.role != UserRole.satpam
+        ),
     }
 
 

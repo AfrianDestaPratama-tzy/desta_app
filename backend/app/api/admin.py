@@ -142,6 +142,66 @@ def deactivate_user(
     db.commit()
 
 
+@router.delete("/users/{user_id}/permanent", status_code=200)
+def delete_user_permanent(
+    user_id: str,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Hard delete — hapus akun beserta SEMUA data terkait secara permanen.
+    Tidak bisa dibatalkan!
+    """
+    admin_only(current_user)
+
+    if user_id == current_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Tidak bisa menghapus akun sendiri"
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User tidak ditemukan")
+
+    nama = user.nama_lengkap
+
+    # Hapus semua data terkait secara berurutan (foreign key)
+    from app.models.attendance import Attendance
+    from app.models.attendance_log import AttendanceLog
+    from app.models.face_encoding import FaceEncoding
+    from app.models.user_shift import UserShift
+    from app.models.leave_request import LeaveRequest
+    from app.models.password_reset import PasswordReset
+
+    # 1. Hapus log presensi
+    db.query(AttendanceLog).filter(AttendanceLog.user_id == user_id).delete()
+
+    # 2. Hapus presensi
+    db.query(Attendance).filter(Attendance.user_id == user_id).delete()
+
+    # 3. Hapus face encoding
+    db.query(FaceEncoding).filter(FaceEncoding.user_id == user_id).delete()
+
+    # 4. Hapus jadwal shift
+    db.query(UserShift).filter(UserShift.user_id == user_id).delete()
+
+    # 5. Hapus pengajuan cuti/izin
+    db.query(LeaveRequest).filter(LeaveRequest.user_id == user_id).delete()
+
+    # 6. Hapus token reset password
+    try:
+        db.query(PasswordReset).filter(PasswordReset.user_id == user_id).delete()
+    except Exception:
+        pass  # Tabel mungkin belum ada
+
+    # 7. Hapus user
+    db.delete(user)
+    db.commit()
+
+    return {"message": f"Akun {nama} dan semua datanya berhasil dihapus permanen"}
+
+
 @router.patch("/users/{user_id}/reset-password", status_code=200)
 def reset_password(
     user_id: str,
